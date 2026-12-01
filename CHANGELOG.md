@@ -4,6 +4,18 @@ All notable changes to agwmap are listed here. Versions follow
 [Semantic Versioning](https://semver.org/). From 0.1.0 on, each section is written by release-please
 from the [Conventional Commits](https://www.conventionalcommits.org/) merged into the release.
 
+## [0.6.0](https://github.com/paurosello/agwmap/compare/v0.5.0...v0.6.0) (2026-12-01)
+
+
+### Features
+
+* draw default gateways, gateway TLS, listener filters and more backend settings ([#19](https://github.com/paurosello/agwmap/issues/19)) ([e834d8a](https://github.com/paurosello/agwmap/commit/e834d8a96c9b1b6add904356e07752b7bff2078f))
+
+
+### Bug Fixes
+
+* **deps:** update kubernetes modules to v0.37.3 ([#20](https://github.com/paurosello/agwmap/issues/20)) ([7e1583b](https://github.com/paurosello/agwmap/commit/7e1583b86c3d5bb9679dfc93358e3a36ae1387d6))
+
 ## [0.5.0](https://github.com/paurosello/agwmap/compare/v0.4.0...v0.5.0) (2026-11-25)
 
 
