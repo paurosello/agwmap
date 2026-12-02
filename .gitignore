@@ -16,3 +16,6 @@ out/
 !/.krew.yaml
 
 .DS_Store
+
+# Amp orb portals
+.amp/portals/*
