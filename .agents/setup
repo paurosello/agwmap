@@ -1,0 +1,94 @@
+#!/usr/bin/env bash
+# Prepares an Amp orb for agwmap: the Go toolchain that go.mod pins, the module
+# and build caches, and the tools of scripts/e2e.sh and scripts/crds.sh (jq, yq,
+# kubectl, helm, kwokctl). Idempotent: a warm orb skips what it already has.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+HELM_VERSION=v4.3.2
+YQ_VERSION=v4.54.3
+# The same versions as the repository: the toolchain of go.mod, kubectl of the
+# k8s.io/client-go module, kwokctl of the e2e job.
+GO_VERSION="$(sed -n 's/^toolchain go//p' go.mod)"
+KUBECTL_VERSION="v1.$(sed -n 's/^\tk8s.io\/client-go v0\.\([0-9.]*\)$/\1/p' go.mod)"
+KWOK_VERSION="$(sed -n 's/^ *KWOK_VERSION: *//p' .github/workflows/ci.yml)"
+
+case "$(uname -m)" in
+  x86_64) arch=amd64 ;;
+  aarch64 | arm64) arch=arm64 ;;
+  *) echo "unsupported architecture $(uname -m)" >&2; exit 1 ;;
+esac
+bin=/usr/local/bin
+sudo=""; [ "$(id -u)" -eq 0 ] || sudo=sudo
+
+step() { echo "==> $*"; }
+timed() { local start=$SECONDS; "$@"; echo "    ($((SECONDS - start))s)"; }
+fetch() { curl -fsSL --compressed --retry 3 "$@"; }
+# install_bin <name> <version> <url>: one binary straight from its URL.
+install_bin() {
+  if "$bin/$1" "${@:4}" 2>/dev/null | grep -F -- "$2" >/dev/null; then return; fi
+  step "install $1 $2"
+  fetch -o "/tmp/$1" "$3"
+  $sudo install -m 0755 "/tmp/$1" "$bin/$1"
+  rm -f "/tmp/$1"
+}
+
+if ! command -v jq >/dev/null; then
+  step "apt-get install jq"
+  timed bash -c "$sudo apt-get update -qq && DEBIAN_FRONTEND=noninteractive $sudo apt-get install -y -qq jq >/dev/null"
+fi
+
+if [ "$(/usr/local/go/bin/go env GOVERSION 2>/dev/null)" != "go${GO_VERSION}" ]; then
+  step "install go ${GO_VERSION}"
+  $sudo rm -rf /usr/local/go
+  timed bash -c "curl -fsSL --retry 3 https://go.dev/dl/go${GO_VERSION}.linux-${arch}.tar.gz | $sudo tar -xz -C /usr/local"
+fi
+$sudo ln -sf /usr/local/go/bin/go /usr/local/go/bin/gofmt "$bin/"
+
+install_bin yq "$YQ_VERSION" "https://github.com/mikefarah/yq/releases/download/${YQ_VERSION}/yq_linux_${arch}" --version
+install_bin kubectl "$KUBECTL_VERSION" "https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/${arch}/kubectl" version --client
+install_bin kwokctl "$KWOK_VERSION" "https://github.com/kubernetes-sigs/kwok/releases/download/${KWOK_VERSION}/kwokctl-linux-${arch}" --version
+if ! "$bin/helm" version --short 2>/dev/null | grep -F -- "$HELM_VERSION" >/dev/null; then
+  step "install helm ${HELM_VERSION}"
+  fetch "https://get.helm.sh/helm-${HELM_VERSION}-linux-${arch}.tar.gz" |
+    $sudo tar -xz -C "$bin" --strip-components=1 "linux-${arch}/helm"
+fi
+
+# kube-apiserver picks its advertise address from the default route, which is
+# link-local in an orb and so refused: scripts/e2e.sh then never gets a server.
+kwok_config="$HOME/.kwok/kwok.yaml"
+if [ ! -f "$kwok_config" ]; then
+  step "write $kwok_config"
+  mkdir -p "$(dirname "$kwok_config")"
+  cat > "$kwok_config" <<'EOF'
+kind: KwokctlConfiguration
+apiVersion: config.kwok.x-k8s.io/v1alpha1
+componentsPatches:
+- name: kube-apiserver
+  extraArgs:
+  - key: advertise-address
+    value: 127.0.0.1
+EOF
+fi
+# The etcd and kube-apiserver binaries that kwokctl downloads into ~/.kwok/cache
+# on its first cluster, as the e2e job caches them.
+if [ ! -f "$HOME/.kwok/cache/.agwmap-$KWOK_VERSION" ]; then
+  step "prefetch the kwok cluster binaries"
+  start=$SECONDS
+  kubeconfig="$(mktemp)"
+  "$bin/kwokctl" create cluster --name agwmap-setup --runtime binary --components etcd,kube-apiserver \
+    --kubeconfig "$kubeconfig" >/dev/null 2>&1 || true
+  "$bin/kwokctl" delete cluster --name agwmap-setup --kubeconfig "$kubeconfig" >/dev/null 2>&1 || true
+  rm -f "$kubeconfig"
+  if [ -n "$(find "$HOME/.kwok/cache" -type f -name 'kube-apiserver*' 2>/dev/null)" ]; then
+    touch "$HOME/.kwok/cache/.agwmap-$KWOK_VERSION"
+  fi
+  echo "    ($((SECONDS - start))s)"
+fi
+
+step "go mod download"
+timed "$bin/go" mod download
+# Fills the build cache, so that the first go vet and go test of a thread are quick.
+step "go vet ./... and test build"
+timed "$bin/go" vet ./...
+timed "$bin/go" test -count=1 -run '^$' ./... >/dev/null
